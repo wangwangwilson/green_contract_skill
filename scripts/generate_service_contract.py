@@ -26,15 +26,14 @@
   "service_items": {
     "hazardous_waste": {
       "amount": "4500.0",
+      "service_fee": "5500元",
+      "disposal_fee": "5000",
+      "transport_fee": "1500",
       "waste_items": [
         {
           "code": "900-041-49",
           "names": ["废桶"],
-          "quantity": "0.01",
-          "service_fee": "4500元（含危废管理系统、环保部门备案、危废合同等资料）",
-          "disposal_fee": "",
-          "transport_fee": "",
-          "remark": ""
+          "quantity": "0.01"
         }
       ]
     },
@@ -43,6 +42,12 @@
     }
   }
 }
+
+说明:
+- hazardous_waste.service_fee/disposal_fee/transport_fee: 所有危废项目共享，在表格中垂直合并
+- hazardous_waste.waste_items: 每项只需 code, names, quantity（不需要每项重复费用）
+- three_wastes_detection.amount: 三废检测费，如有则在表格备注列显示"三废检测费用为XXXX元"
+- 第四条不再包含乙方付款账户和银行信息
 """
 
 import argparse
@@ -203,39 +208,109 @@ def set_table_borders(table):
     tblPr.append(tblBorders)
 
 
-def build_waste_table(doc, waste_items):
+def merge_cells_vertical(table, col_idx, start_row, end_row):
+    """垂直合并指定列的单元格（start_row 到 end_row，含两端）"""
+    if start_row >= end_row:
+        return
+    cell_start = table.cell(start_row, col_idx)
+    cell_end = table.cell(end_row, col_idx)
+    cell_start.merge(cell_end)
+
+
+def set_cell_vertical_align(cell, align='center'):
+    """设置单元格垂直对齐方式: center / top / bottom"""
+    tc = cell._element
+    tcPr = tc.get_or_add_tcPr()
+    vAlign = OxmlElement('w:vAlign')
+    vAlign.set(qn('w:val'), align)
+    tcPr.append(vAlign)
+
+
+def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transport_fee, three_wastes_amount=None):
     """
     构建危废服务明细表格（参考合同格式）
-    列：危废名称代码 | 危废名称代码(含HW) | 年产生量(吨) | 危废管理服务费(一年) | 处置费(元/公斤) | 运输费(元/车) | 备注
+    列：危废名称代码 | 危废名称代码(含HW) | 年产生量(吨) | 危废管理服务费(一年) | 处置费(元/吨)含税 | 运输费(元/车) | 备注
+
+    关键规则：
+    - 所有危废项目共享：危废管理服务费、处置费、运输费、备注（垂直合并单元格）
+    - 危废管理服务费固定文字："（包含危废管理系统，环保部门备案，危废合同资料等）"
+    - 三废检测费如有，在备注列显示："三废检测费用为XXXX元"
+    - 每个危废项目只需要：名称、代码、年产生量
+    - 所有合并的共享列均上下居中
     """
-    # 7列
-    table = doc.add_table(rows=1, cols=7)
+    num_items = len(waste_items)
+    if num_items == 0:
+        num_items = 1
+
+    # 7列表格：1表头行 + N数据行
+    table = doc.add_table(rows=1 + num_items, cols=7)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     set_table_borders(table)
 
-    headers = ['危废名称代码', '危废名称代码', '年产生量\n（吨）', '危废管理服务费（一年）', '处置费\n（元/公斤）含税', '运输费\n（元/车）', '备注']
+    headers = ['危废名称代码', '危废名称代码', '年产生量\n（吨）', '危废管理服务费\n（一年管理服务）', '处置费\n（元/吨）含税', '运输费\n（元/车）', '备注']
     hrow = table.rows[0]
     for i, h in enumerate(headers):
         set_cell_text(hrow.cells[i], h, size=9, bold=True)
 
-    for item in waste_items:
+    # 填充每个危废项目行
+    for row_idx, item in enumerate(waste_items):
         code = item.get('code', '')
-        # 如果有代码，从知识库查标准名称
         if code:
             std_name = get_waste_name_by_code(code)
             names_text = std_name if std_name else '、'.join(item.get('names', []))
         else:
             names_text = '、'.join(item.get('names', []))
 
-        row = table.add_row()
+        row = table.rows[1 + row_idx]
         cells = row.cells
+        # 列0：危废名称（左对齐）
         set_cell_text(cells[0], names_text, size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
+        # 列1：危废代码
         set_cell_text(cells[1], code, size=9)
+        # 列2：年产生量
         set_cell_text(cells[2], str(item.get('quantity', '')), size=9)
-        set_cell_text(cells[3], item.get('service_fee', ''), size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
-        set_cell_text(cells[4], item.get('disposal_fee', ''), size=9)
-        set_cell_text(cells[5], item.get('transport_fee', ''), size=9)
-        set_cell_text(cells[6], item.get('remark', ''), size=9)
+        # 列3-6：留空（后续合并填充）
+
+    # 如果没有危废项目，填充空行
+    if not waste_items:
+        for ci in range(7):
+            set_cell_text(table.rows[1].cells[ci], '', size=9)
+
+    # 垂直合并共享列（列3: 服务费, 列4: 处置费, 列5: 运输费, 列6: 备注）
+    if num_items > 1:
+        merge_cells_vertical(table, 3, 1, num_items)
+        merge_cells_vertical(table, 4, 1, num_items)
+        merge_cells_vertical(table, 5, 1, num_items)
+        merge_cells_vertical(table, 6, 1, num_items)
+
+    # 填充合并后的共享单元格（服务费）
+    service_cell = table.cell(1, 3)
+    service_cell.text = ''
+    p = service_cell.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run1 = p.add_run(str(service_fee_amount))
+    set_font(run1, 9)
+    run2 = p.add_run('\n（包含危废管理系统，环保部门备案，危废合同资料等）')
+    set_font(run2, 8)
+    set_cell_vertical_align(service_cell, 'center')
+
+    # 处置费
+    set_cell_text(table.cell(1, 4), str(disposal_fee), size=9)
+    set_cell_vertical_align(table.cell(1, 4), 'center')
+
+    # 运输费
+    set_cell_text(table.cell(1, 5), str(transport_fee), size=9)
+    set_cell_vertical_align(table.cell(1, 5), 'center')
+
+    # 备注：三废检测费用（合并后填充）
+    remark_cell = table.cell(1, 6)
+    remark_cell.text = ''
+    p = remark_cell.paragraphs[0]
+    p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    if three_wastes_amount and float(three_wastes_amount) > 0:
+        run = p.add_run(f'三废检测费用为{float(three_wastes_amount):.0f}元')
+        set_font(run, 8)
+    set_cell_vertical_align(remark_cell, 'center')
 
     return table
 
@@ -301,7 +376,7 @@ def generate_contract(config):
     ], size=10.5)
     add_mixed_para(doc, [
         {'text': '联系人：'},
-        {'text': f"   {party_a.get('contact', '')}      "},
+        {'text': f"   {party_a.get('contact', '')}      ", 'underline': True},
         {'text': '电话：'},
         {'text': party_a.get('phone', ''), 'underline': True},
     ], size=10.5)
@@ -318,7 +393,7 @@ def generate_contract(config):
     ], size=10.5)
     add_mixed_para(doc, [
         {'text': '联系人：'},
-        {'text': f" {party_b.get('contact', '')}"},
+        {'text': f" {party_b.get('contact', '')}", 'underline': True},
         {'text': '\t电话：'},
         {'text': party_b.get('phone', ''), 'underline': True},
     ], size=10.5)
@@ -330,7 +405,7 @@ def generate_contract(config):
         size=10.5)
 
     # ─── 一、服务内容 ──────────────────────────────────────────────────────────
-    add_para(doc, '一乙方提供的服务内容：', size=10.5, bold=True)
+    add_para(doc, '一.乙方提供的服务内容：', size=10.5, bold=True)
     add_para(doc, '1危废管理方案落实 :至甲方现场查验确认, 人工整理指导,分类包装, 企业规范危废仓库指导, 危废贮存标识, 企业环保台账,危废处置合同等核心工作.', size=10.5)
     add_para(doc, '2 危废环保流程指导: 帮助甲方完成危废网上系统的业务开通操作的指导；甲方危废管理计划与应急预案,备案表及注册资料编制及办理的指导和协助。', size=10.5)
     add_para(doc, '3危废转移申请: 帮助甲方整理并向相关部门提供危废处置备案所需的基本书面材料的指导，完成甲方危废处置备案的指导工作。帮助甲方完成危废转移申请.', size=10.5)
@@ -346,11 +421,17 @@ def generate_contract(config):
     # ─── 三、危废项目表 ───────────────────────────────────────────────────────
     add_para(doc, '三、甲方所产生的危废名称及对应的服务价格：', size=10.5, bold=True)
 
+    # 从配置中读取共享的费用信息
+    hw_service_fee = hazardous_waste.get('service_fee', '')
+    hw_disposal_fee = hazardous_waste.get('disposal_fee', '')
+    hw_transport_fee = hazardous_waste.get('transport_fee', '')
+    tw_amount_raw = three_wastes.get('amount', '0') if three_wastes else '0'
+
     if waste_items:
-        build_waste_table(doc, waste_items)
+        build_waste_table(doc, waste_items, hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw)
     else:
         # 空表
-        build_waste_table(doc, [{'code': '', 'names': [''], 'quantity': '', 'service_fee': '', 'disposal_fee': '', 'transport_fee': '', 'remark': ''}])
+        build_waste_table(doc, [], hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw)
 
     doc.add_paragraph()
 
@@ -380,18 +461,11 @@ def generate_contract(config):
         total_text = '0'
 
     add_mixed_para(doc, [
-        {'text': f'经甲、乙双方协商一致，{amount_text}，共计{total_text}由甲方在本协议签订后 60 日内一次性支付至乙方账户。'},
-    ], size=10.5)
-
-    # 收款账号
-    bank_account = party_b.get('bank_account', '')
-    bank_name = party_b.get('bank_name', '')
-    add_mixed_para(doc, [
-        {'text': '公司名称 :'},
-        {'text': party_b.get('name', '')},
-    ], size=10.5)
-    add_mixed_para(doc, [
-        {'text': f'账号  {bank_account}   {bank_name}'},
+        {'text': '经甲、乙双方协商一致，'},
+        {'text': amount_text, 'underline': True},
+        {'text': '，共计'},
+        {'text': f'{total_text}元', 'underline': True},
+        {'text': '由甲方在本协议签订后 60 日内一次性支付至乙方账户。'},
     ], size=10.5)
 
     # ─── 五、违约责任 ─────────────────────────────────────────────────────────

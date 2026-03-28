@@ -190,7 +190,7 @@ python3 ~/.workbuddy/skills/环保合规合同_skill/scripts/generate_service_co
   "party_a": {
     "name": "上海XXX有限公司",
     "address": "上海市XX区XX路XX号",
-    "contact_person": "张三",
+    "contact": "张三",
     "phone": "138xxxxxxxx"
   },
   "party_b": {
@@ -201,29 +201,40 @@ python3 ~/.workbuddy/skills/环保合规合同_skill/scripts/generate_service_co
     "end_date": "2027年03月31日",
     "sign_date": "2026.4.1"
   },
-  "waste_items": [
-    {
-      "name": "废机油",
-      "code": "900-201-08",
-      "quantity": "0.1",
-      "service_fee": "7500元",
+  "service_items": {
+    "hazardous_waste": {
+      "amount": "4500.0",
+      "service_fee": "5500元",
       "disposal_fee": "5000",
       "transport_fee": "1500",
-      "remark": "含一年危废系统服务,危废备案,危废合同资料等"
+      "waste_items": [
+        {
+          "code": "900-041-49",
+          "names": ["废桶"],
+          "quantity": "0.01"
+        },
+        {
+          "code": "900-199-08",
+          "names": ["废机油"],
+          "quantity": "0.05"
+        }
+      ]
+    },
+    "three_wastes_detection": {
+      "amount": "3000.0"
     }
-  ],
-  "sanwai_fee": "5500元",
-  "bank_info": {
-    "bank_name": "招商银行股份有限公司上海奉贤支行",
-    "account": "121947502910301"
   }
 }
 ```
 
 **说明:**
-- `sanwai_fee`: 三废检测费用,如果不需要则设为空字符串 ""
-- 支持多个危废项目,waste_items数组可包含多个项目
-- 三废费用会在备注和总金额中体现
+- `hazardous_waste.service_fee`: 所有危废项目**共享**的危废管理服务费,在表格中垂直合并显示,固定附带文字"（包含危废管理系统，环保部门备案，危废合同资料等）"
+- `hazardous_waste.disposal_fee`: 所有危废项目**共享**的处置费（元/吨）含税
+- `hazardous_waste.transport_fee`: 所有危废项目**共享**的运输费（元/车）
+- `hazardous_waste.waste_items`: 每项只需 `code`、`names`、`quantity`（不需要每项重复费用信息）
+- `hazardous_waste.amount`: 危废服务费总金额（用于第四条付款金额计算）
+- `three_wastes_detection.amount`: 三废检测费用,如有则在表格最后一行备注列显示"三废检测费用为XXXX元";如不需要则设为"0"或不传
+- 第四条**不包含**乙方付款账户和银行信息
 
 **输出文件命名规则:**
 - 危废合同:`甲方公司名_危废.docx`
@@ -261,7 +272,10 @@ python3 ~/.workbuddy/skills/环保合规合同_skill/scripts/generate_service_co
 ### 环保服务合同
 - **动态变量(甲乙方信息、日期)**:带单下划线显示
 - **废物表格表头**:加粗,无背景颜色
-- **支持三废检测**:通过`sanwai_fee`字段控制
+- **危废管理服务费/处置费/运输费**:所有危废项目**共享**,表格中垂直合并单元格
+- **危废管理服务费固定文字**:"（包含危废管理系统，环保部门备案，危废合同资料等）"
+- **三废检测费**:如有,在表格最后一行备注列显示"三废检测费用为XXXX元"
+- **第四条**:不包含乙方付款账户和银行信息
 - **字体**:全文宋体
 - **页面**:A4,标准边距
 
