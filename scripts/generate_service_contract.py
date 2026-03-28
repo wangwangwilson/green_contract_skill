@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""
+环保技术与咨询服务合同生成器
+严格按参考合同格式（环保服务上海乔麦包装机械2025.4.doc）生成
+仅替换：甲乙方信息、合同期限、危废项目表、第四条金额和收款账号
+
+用法:
+    python3 generate_service_contract.py --config config.json --output output.docx
+
+配置格式(JSON):
+{
+  "party_a": {
+    "name": "上海XXX有限公司",
+    "address": "上海市奉贤区xxx",
+    "contact": "张三",
+    "phone": "138xxxxxxxx"
+  },
+  "party_b": {
+    "keyword": "竹蒙"
+  },
+  "contract_info": {
+    "start_date": "2026/03/28",
+    "end_date": "2027/03/27",
+    "sign_date": "2026年3月28日"
+  },
+  "service_items": {
+    "hazardous_waste": {
+      "amount": "4500.0",
+      "waste_items": [
+        {
+          "code": "900-041-49",
+          "names": ["废桶"],
+          "quantity": "0.01",
+          "service_fee": "4500元（含危废管理系统、环保部门备案、危废合同等资料）",
+          "disposal_fee": "",
+          "transport_fee": "",
+          "remark": ""
+        }
+      ]
+    },
+    "three_wastes_detection": {
+      "amount": "3000.0"
+    }
+  }
+}
+"""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+try:
+    from docx import Document
+    from docx.shared import Pt, Cm, RGBColor, Inches
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+except ImportError:
+    print("请先安装 python-docx: pip install python-docx")
+    sys.exit(1)
+
+
+# ─── 废物代码知识库 ──────────────────────────────────────────────────────────
+WASTE_CODE_DB = {
+    "271-001-02": "化学合成原料药生产过程中产生的蒸馏及反应残余物",
+    "271-002-02": "化学合成原料药生产过程中产生的废母液及反应基废物",
+    "900-002-03": "销售及使用过程中产生的失效、变质、不合格、淘汰、伪劣的化学药品和生物制品",
+    "900-401-06": "卤化溶剂及混合溶剂",
+    "900-402-06": "有机溶剂及混合溶剂",
+    "251-001-08": "清洗矿物油设施产生的油/水和烃/水混合物",
+    "900-199-08": "集中拆解过程产生的废矿物油及油泥",
+    "900-201-08": "清洗金属零部件产生的废溶剂油（煤油/柴油/汽油等）",
+    "900-210-08": "含油废水处理产生的浮油、浮渣和污泥",
+    "900-005-09": "水压机维护产生的油/水、烃/水混合物或乳化液",
+    "900-006-09": "机械加工产生的油/水、烃/水混合物或乳化液（切削油/切削液）",
+    "900-007-09": "其他工艺产生的油/水、烃/水混合物或乳化液",
+    "264-010-12": "油墨生产/配制产生的废蚀刻液",
+    "900-250-12": "光漆涂布、喷漆工艺产生的废物",
+    "900-252-12": "喷漆、上漆产生的废物",
+    "900-299-12": "失效/变质/不合格油墨、染料、颜料、油漆（不包括水性漆）",
+    "265-101-13": "树脂/合成乳胶/增塑剂/胶水合成产生的不合格产品",
+    "900-014-13": "废弃的粘合剂和密封剂（不包括水基型和热熔型）",
+    "900-039-49": "废活性炭（烟气/VOCs治理等）",
+    "900-041-49": "废弃包装物、容器、过滤吸附介质",
+    "900-047-49": "实验室废液及相关一次性用品等",
+    "900-999-49": "危险化学品目录内危险化学品（需要销毁）",
+}
+
+# ─── 乙方数据库 ──────────────────────────────────────────────────────────────
+PARTY_B_DATABASE = {
+    "星济": {
+        "name": "上海星济工业废物处理有限公司",
+        "address": "上海市奉贤区莲塘路299号",
+        "contact": "陈辉",
+        "phone": "13816025001",
+        "email": "chenhui5@163.com",
+        "bank_account": "31001972000050002386",
+        "bank_name": "中国建设银行上海市星火支行",
+        "credit_code": "91310120MAKADG0Y9A"
+    },
+    "竹蒙": {
+        "name": "上海竹蒙绿能科技有限公司",
+        "address": "上海市奉贤区星火开发区莲塘路251号8幢",
+        "contact": "程强",
+        "phone": "15618575238",
+        "email": "",
+        "bank_account": "621483870150133928",
+        "bank_name": "中国农业银行上海奉贤支行",
+        "credit_code": "91310120MAKAHKCA8N"
+    },
+    "应飒": {
+        "name": "上海应飒环保科技有限公司",
+        "address": "上海市奉贤区南桥镇宏伟路24号5幢7149室",
+        "contact": "汪兴军",
+        "phone": "15601853358",
+        "email": "472885162@qq.com",
+        "bank_account": "121947502910301",
+        "bank_name": "招商银行股份有限公司上海奉贤支行",
+        "credit_code": "91310120MA1HPDEPX6"
+    },
+    "东贤": {
+        "name": "上海东贤环创科技有限公司",
+        "address": "上海市奉贤区柘林镇胡桥村孙桥1602号6幢",
+        "contact": "汪兴军",
+        "phone": "15601853358",
+        "email": "",
+        "bank_account": "621483870150133929",
+        "bank_name": "中国农业银行上海奉贤支行",
+        "credit_code": "91310120MAEF8NNH8L"
+    }
+}
+
+
+def get_waste_name_by_code(code):
+    """给定代码时从知识库查标准名称"""
+    return WASTE_CODE_DB.get(code, None)
+
+
+def set_font(run, size_pt=10.5, bold=False, underline=False):
+    """设置 run 字体"""
+    run.font.name = '宋体'
+    run._element.rPr.rFonts.set(qn('w:eastAsia'), '宋体')
+    run.font.size = Pt(size_pt)
+    run.bold = bold
+    if underline:
+        run.underline = True
+
+
+def add_para(doc, text='', size=10.5, bold=False, align=WD_ALIGN_PARAGRAPH.JUSTIFY, indent_chars=0, space_before=0, space_after=0):
+    """添加普通段落"""
+    para = doc.add_paragraph()
+    para.alignment = align
+    pf = para.paragraph_format
+    pf.space_before = Pt(space_before)
+    pf.space_after = Pt(space_after)
+    if indent_chars:
+        pf.first_line_indent = Pt(size * indent_chars)
+    if text:
+        run = para.add_run(text)
+        set_font(run, size, bold)
+    return para
+
+
+def add_mixed_para(doc, segments, align=WD_ALIGN_PARAGRAPH.JUSTIFY, indent_chars=0, size=10.5, space_before=0, space_after=0):
+    """添加混合格式段落，segments = [{'text': ..., 'bold': ..., 'underline': ..., 'size': ...}]"""
+    para = doc.add_paragraph()
+    para.alignment = align
+    pf = para.paragraph_format
+    pf.space_before = Pt(space_before)
+    pf.space_after = Pt(space_after)
+    if indent_chars:
+        pf.first_line_indent = Pt(size * indent_chars)
+    for seg in segments:
+        run = para.add_run(seg.get('text', ''))
+        set_font(run, seg.get('size', size), seg.get('bold', False), seg.get('underline', False))
+    return para
+
+
+def set_cell_text(cell, text, size=9, bold=False, align=WD_ALIGN_PARAGRAPH.CENTER):
+    """设置表格单元格文字"""
+    cell.text = ''
+    para = cell.paragraphs[0]
+    para.alignment = align
+    run = para.add_run(text)
+    set_font(run, size, bold)
+
+
+def set_table_borders(table):
+    """给表格添加实线边框"""
+    tbl = table._tbl
+    tblPr = tbl.tblPr
+    tblBorders = OxmlElement('w:tblBorders')
+    for border_name in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']:
+        border = OxmlElement(f'w:{border_name}')
+        border.set(qn('w:val'), 'single')
+        border.set(qn('w:sz'), '4')
+        border.set(qn('w:space'), '0')
+        border.set(qn('w:color'), '000000')
+        tblBorders.append(border)
+    tblPr.append(tblBorders)
+
+
+def build_waste_table(doc, waste_items):
+    """
+    构建危废服务明细表格（参考合同格式）
+    列：危废名称代码 | 危废名称代码(含HW) | 年产生量(吨) | 危废管理服务费(一年) | 处置费(元/公斤) | 运输费(元/车) | 备注
+    """
+    # 7列
+    table = doc.add_table(rows=1, cols=7)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    set_table_borders(table)
+
+    headers = ['危废名称代码', '危废名称代码', '年产生量\n（吨）', '危废管理服务费（一年）', '处置费\n（元/公斤）含税', '运输费\n（元/车）', '备注']
+    hrow = table.rows[0]
+    for i, h in enumerate(headers):
+        set_cell_text(hrow.cells[i], h, size=9, bold=True)
+
+    for item in waste_items:
+        code = item.get('code', '')
+        # 如果有代码，从知识库查标准名称
+        if code:
+            std_name = get_waste_name_by_code(code)
+            names_text = std_name if std_name else '、'.join(item.get('names', []))
+        else:
+            names_text = '、'.join(item.get('names', []))
+
+        row = table.add_row()
+        cells = row.cells
+        set_cell_text(cells[0], names_text, size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
+        set_cell_text(cells[1], code, size=9)
+        set_cell_text(cells[2], str(item.get('quantity', '')), size=9)
+        set_cell_text(cells[3], item.get('service_fee', ''), size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
+        set_cell_text(cells[4], item.get('disposal_fee', ''), size=9)
+        set_cell_text(cells[5], item.get('transport_fee', ''), size=9)
+        set_cell_text(cells[6], item.get('remark', ''), size=9)
+
+    return table
+
+
+def generate_contract(config):
+    """
+    严格按参考合同格式生成服务合同
+    参考：环保服务上海乔麦包装机械2025.4.doc
+    """
+    party_a = config.get('party_a', {})
+    party_b_cfg = config.get('party_b', {})
+    contract_info = config.get('contract_info', {})
+    service_items = config.get('service_items', {})
+
+    # 获取乙方信息
+    keyword = party_b_cfg.get('keyword', '竹蒙')
+    if keyword in PARTY_B_DATABASE:
+        party_b = dict(PARTY_B_DATABASE[keyword])
+        # 允许覆盖
+        for k, v in party_b_cfg.items():
+            if v and k != 'keyword':
+                party_b[k] = v
+    else:
+        raise ValueError(f"不支持的乙方: {keyword}，支持: {list(PARTY_B_DATABASE.keys())}")
+
+    hazardous_waste = service_items.get('hazardous_waste', {})
+    three_wastes = service_items.get('three_wastes_detection', {})
+    waste_items = hazardous_waste.get('waste_items', [])
+
+    hw_amount = float(hazardous_waste.get('amount', 0)) if hazardous_waste else 0.0
+    tw_amount = float(three_wastes.get('amount', 0)) if three_wastes else 0.0
+    total_amount = hw_amount + tw_amount
+
+    start_date = contract_info.get('start_date', '')
+    end_date = contract_info.get('end_date', '')
+    sign_date = contract_info.get('sign_date', '')
+
+    doc = Document()
+
+    # 页面设置（A4，上下2.54cm，左右3.17cm 接近参考合同）
+    section = doc.sections[0]
+    section.left_margin = Cm(3.17)
+    section.right_margin = Cm(3.17)
+    section.top_margin = Cm(2.54)
+    section.bottom_margin = Cm(2.54)
+
+    # ─── 标题 ────────────────────────────────────────────────────────────────
+    title_para = doc.add_paragraph()
+    title_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    title_para.paragraph_format.space_before = Pt(0)
+    title_para.paragraph_format.space_after = Pt(6)
+    title_run = title_para.add_run('环保技术与咨询服务合同')
+    set_font(title_run, 16, bold=True)
+
+    # ─── 甲方信息 ─────────────────────────────────────────────────────────────
+    add_mixed_para(doc, [
+        {'text': '委托方（以下简称甲方）：'},
+        {'text': party_a.get('name', ''), 'bold': True, 'underline': True},
+    ], size=10.5)
+    add_mixed_para(doc, [
+        {'text': '地址  '},
+        {'text': party_a.get('address', ''), 'underline': True},
+    ], size=10.5)
+    add_mixed_para(doc, [
+        {'text': '联系人：'},
+        {'text': f"   {party_a.get('contact', '')}      "},
+        {'text': '电话：'},
+        {'text': party_a.get('phone', ''), 'underline': True},
+    ], size=10.5)
+    doc.add_paragraph()
+
+    # ─── 乙方信息 ─────────────────────────────────────────────────────────────
+    add_mixed_para(doc, [
+        {'text': '服务方（以下简称乙方）：'},
+        {'text': party_b.get('name', ''), 'bold': True, 'underline': True},
+    ], size=10.5)
+    add_mixed_para(doc, [
+        {'text': '地址  '},
+        {'text': party_b.get('address', ''), 'underline': True},
+    ], size=10.5)
+    add_mixed_para(doc, [
+        {'text': '联系人：'},
+        {'text': f" {party_b.get('contact', '')}"},
+        {'text': '\t电话：'},
+        {'text': party_b.get('phone', ''), 'underline': True},
+    ], size=10.5)
+    doc.add_paragraph()
+
+    # ─── 前言 ─────────────────────────────────────────────────────────────────
+    add_para(doc,
+        f'         鉴于甲方具有提升自己环保规范化管理水平，安全，合理地管理其生产过程中产生的危险废弃物等方面的需求，结合乙方作为环保及危废管理方面专业具有丰富的相关经验，甲乙双方友好协商，就相关事项签订如下协议：',
+        size=10.5)
+
+    # ─── 一、服务内容 ──────────────────────────────────────────────────────────
+    add_para(doc, '一乙方提供的服务内容：', size=10.5, bold=True)
+    add_para(doc, '1危废管理方案落实 :至甲方现场查验确认, 人工整理指导,分类包装, 企业规范危废仓库指导, 危废贮存标识, 企业环保台账,危废处置合同等核心工作.', size=10.5)
+    add_para(doc, '2 危废环保流程指导: 帮助甲方完成危废网上系统的业务开通操作的指导；甲方危废管理计划与应急预案,备案表及注册资料编制及办理的指导和协助。', size=10.5)
+    add_para(doc, '3危废转移申请: 帮助甲方整理并向相关部门提供危废处置备案所需的基本书面材料的指导，完成甲方危废处置备案的指导工作。帮助甲方完成危废转移申请.', size=10.5)
+    add_para(doc, '4环保体系维护保障支持:甲方危废管理合规性实施情况的后续指导相关法律的技术咨询服务和指导工作。', size=10.5)
+
+    # ─── 二、甲方职责 ─────────────────────────────────────────────────────────
+    add_para(doc, '二.甲方职责', size=10.5, bold=True)
+    add_para(doc, ' 1、积极配合乙方，提供相应所需资料,并保证向乙方提供的各项文件、资料的真实性和可靠性承担法律责任。', size=10.5)
+    add_para(doc, '2、在本协议签订前将甲方产出的危废名称及数量如实告知乙方。', size=10.5)
+    add_para(doc, '3、甲方负责将废弃物进行分类，确保装车后包装完整，并及时按照处置单位所开发票金额支付处置费。', size=10.5)
+    add_para(doc, '4、及时向乙方支付协议项下所约定的服务费用。', size=10.5)
+
+    # ─── 三、危废项目表 ───────────────────────────────────────────────────────
+    add_para(doc, '三、甲方所产生的危废名称及对应的服务价格：', size=10.5, bold=True)
+
+    if waste_items:
+        build_waste_table(doc, waste_items)
+    else:
+        # 空表
+        build_waste_table(doc, [{'code': '', 'names': [''], 'quantity': '', 'service_fee': '', 'disposal_fee': '', 'transport_fee': '', 'remark': ''}])
+
+    doc.add_paragraph()
+
+    # ─── 三（续）合同期限 ──────────────────────────────────────────────────────
+    add_para(doc, '三.合同期限', size=10.5, bold=True)
+    add_mixed_para(doc, [
+        {'text': '本合同自双方签订盖章即日生效到  '},
+        {'text': end_date, 'underline': True},
+        {'text': '止。'},
+    ], size=10.5)
+
+    # ─── 四、协议金额及付款 ────────────────────────────────────────────────────
+    add_para(doc, '四、协议金额及付款：', size=10.5, bold=True)
+
+    # 构建金额文字
+    amount_parts = []
+    if hw_amount > 0:
+        amount_parts.append(f'乙方危废服务管理费为人民币{hw_amount:.0f}元')
+    if tw_amount > 0:
+        amount_parts.append(f'三废检测费用为{tw_amount:.0f}')
+
+    if amount_parts:
+        amount_text = '，'.join(amount_parts)
+        total_text = f'{total_amount:.0f}'
+    else:
+        amount_text = '乙方危废服务管理费为人民币0元'
+        total_text = '0'
+
+    add_mixed_para(doc, [
+        {'text': f'经甲、乙双方协商一致，{amount_text}，共计{total_text}由甲方在本协议签订后 60 日内一次性支付至乙方账户。'},
+    ], size=10.5)
+
+    # 收款账号
+    bank_account = party_b.get('bank_account', '')
+    bank_name = party_b.get('bank_name', '')
+    add_mixed_para(doc, [
+        {'text': '公司名称 :'},
+        {'text': party_b.get('name', '')},
+    ], size=10.5)
+    add_mixed_para(doc, [
+        {'text': f'账号  {bank_account}   {bank_name}'},
+    ], size=10.5)
+
+    # ─── 五、违约责任 ─────────────────────────────────────────────────────────
+    add_para(doc, '五、违约责任：', size=10.5, bold=True)
+    add_para(doc, '甲方应当按照协议约定及时向乙方支付服务费，若甲方逾期支付服务费的，逾期超过30日的，乙方有权单方解除本协议，停止对甲方的服务工作。', size=10.5)
+
+    # ─── 六、其它约定 ─────────────────────────────────────────────────────────
+    add_para(doc, '六：其它约定：', size=10.5, bold=True)
+    add_para(doc, '1、 乙方按照甲方的通知及时取样，并联系处置单位，协调双方的处置事宜，确保甲方危废根据处置合同及时运走并合法处理。', size=10.5)
+    add_para(doc, '2在服务过程中，若出现疑问或发生异议时，甲、乙双方应积极协商解决；协商不成的，均可向乙方所在地人民法院起诉。', size=10.5)
+    add_para(doc, '本协议一式贰份，甲乙双方各执一份，经双方签字，盖章后生效。', size=10.5)
+    doc.add_paragraph()
+
+    # ─── 签字栏 ───────────────────────────────────────────────────────────────
+    sig_table = doc.add_table(rows=4, cols=2)
+    sig_table.alignment = WD_TABLE_ALIGNMENT.CENTER
+
+    # 移除表格边框
+    tbl = sig_table._tbl
+    tblPr = tbl.tblPr
+    tblBorders = OxmlElement('w:tblBorders')
+    for border_name in ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']:
+        border = OxmlElement(f'w:{border_name}')
+        border.set(qn('w:val'), 'none')
+        border.set(qn('w:sz'), '0')
+        border.set(qn('w:space'), '0')
+        border.set(qn('w:color'), 'FFFFFF')
+        tblBorders.append(border)
+    tblPr.append(tblBorders)
+
+    def sig_cell(cell_obj, text, size=10.5):
+        cell_obj.text = ''
+        p = cell_obj.paragraphs[0]
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        run = p.add_run(text)
+        set_font(run, size)
+
+    sig_cell(sig_table.rows[0].cells[0], f'甲方：{party_a.get("name", "")}')
+    sig_cell(sig_table.rows[0].cells[1], f'乙方：{party_b.get("name", "")}')
+    sig_cell(sig_table.rows[1].cells[0], f'代表：')
+    sig_cell(sig_table.rows[1].cells[1], f'代表：{party_b.get("contact", "")}')
+    sig_cell(sig_table.rows[2].cells[0], f'联系电话：')
+    sig_cell(sig_table.rows[2].cells[1], f'联系电话：{party_b.get("phone", "")}')
+
+    # 日期行
+    sign_display = sign_date if sign_date else start_date.replace('/', '年', 1).replace('/', '月') + '日'
+    sig_cell(sig_table.rows[3].cells[0], f'日期： {sign_display}')
+    sig_cell(sig_table.rows[3].cells[1], f'日期： {sign_display}')
+
+    return doc
+
+
+def main():
+    parser = argparse.ArgumentParser(description='环保技术与咨询服务合同生成器')
+    parser.add_argument('--config', '-c', required=True, help='配置文件路径(JSON格式)')
+    parser.add_argument('--output', '-o', required=True, help='输出文件路径(.docx)')
+    args = parser.parse_args()
+
+    with open(args.config, 'r', encoding='utf-8') as f:
+        config = json.load(f)
+
+    doc = generate_contract(config)
+
+    output_path = Path(args.output)
+    if not output_path.suffix:
+        output_path = output_path.with_suffix('.docx')
+
+    doc.save(str(output_path))
+    print(f"✅ 服务合同已生成: {output_path}")
+
+
+if __name__ == '__main__':
+    main()
