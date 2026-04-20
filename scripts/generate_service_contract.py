@@ -96,6 +96,16 @@ WASTE_CODE_DB = {
 
 # ─── 乙方数据库 ──────────────────────────────────────────────────────────────
 PARTY_B_DATABASE = {
+    "长盈": {
+        "name": "上海长盈环保服务有限公司",
+        "address": "上海市奉贤区联合北路303号",
+        "contact": "鲍伟",
+        "phone": "13564541108",
+        "email": "zhumeng_ept@163.com",
+        "bank_account": "10572000000155224",
+        "bank_name": "华夏银行上海奉贤支行",
+        "credit_code": "913101207702110580"
+    },
     "星济": {
         "name": "上海星济工业废物处理有限公司",
         "address": "上海市奉贤区莲塘路299号",
@@ -226,7 +236,7 @@ def set_cell_vertical_align(cell, align='center'):
     tcPr.append(vAlign)
 
 
-def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transport_fee, three_wastes_amount=None):
+def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transport_fee, three_wastes_amount=None, merge_same_code=True):
     """
     构建危废服务明细表格（参考合同格式）
     列：危废名称代码 | 危废名称代码(含HW) | 年产生量(吨) | 危废管理服务费(一年) | 处置费(元/吨)含税 | 运输费(元/车) | 备注
@@ -237,8 +247,51 @@ def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transp
     - 三废检测费如有，在备注列显示："三废检测费用为XXXX元"
     - 每个危废项目只需要：名称、代码、年产生量
     - 所有合并的共享列均上下居中
+    - merge_same_code=False时，相同code的废物分开显示（不合并行）
     """
-    num_items = len(waste_items)
+    # 处理废物数据：根据merge_same_code决定是否合并相同code
+    # 优先使用用户传入的names，保持与危废合同一致
+    if merge_same_code and waste_items:
+        # 合并相同code的废物
+        merged_items = {}
+        for item in waste_items:
+            code = item.get('code', '')
+            if code not in merged_items:
+                merged_items[code] = {
+                    'code': code,
+                    'names': list(item.get('names', [])),
+                    'quantity': float(item.get('quantity', 0) or 0)
+                }
+            else:
+                # 合并名称
+                merged_items[code]['names'].extend(item.get('names', []))
+                # 合并数量
+                merged_items[code]['quantity'] += float(item.get('quantity', 0) or 0)
+        # 转换回列表
+        processed_items = []
+        for code, data in merged_items.items():
+            # 优先使用用户传入的names，保持与危废合同一致
+            names_text = '、'.join(data['names']) if data['names'] else get_waste_name_by_code(code) or code
+            processed_items.append({
+                'code': code,
+                'names_text': names_text,
+                'quantity': str(data['quantity'])
+            })
+    else:
+        # 不合并，每项单独显示
+        processed_items = []
+        for item in waste_items:
+            code = item.get('code', '')
+            # 优先使用用户传入的names，保持与危废合同一致
+            user_names = item.get('names', [])
+            names_text = '、'.join(user_names) if user_names else get_waste_name_by_code(code) or code
+            processed_items.append({
+                'code': code,
+                'names_text': names_text,
+                'quantity': str(item.get('quantity', ''))
+            })
+    
+    num_items = len(processed_items)
     if num_items == 0:
         num_items = 1
 
@@ -253,26 +306,19 @@ def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transp
         set_cell_text(hrow.cells[i], h, size=9, bold=True)
 
     # 填充每个危废项目行
-    for row_idx, item in enumerate(waste_items):
-        code = item.get('code', '')
-        if code:
-            std_name = get_waste_name_by_code(code)
-            names_text = std_name if std_name else '、'.join(item.get('names', []))
-        else:
-            names_text = '、'.join(item.get('names', []))
-
+    for row_idx, item in enumerate(processed_items):
         row = table.rows[1 + row_idx]
         cells = row.cells
         # 列0：危废名称（左对齐）
-        set_cell_text(cells[0], names_text, size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
+        set_cell_text(cells[0], item['names_text'], size=9, align=WD_ALIGN_PARAGRAPH.LEFT)
         # 列1：危废代码
-        set_cell_text(cells[1], code, size=9)
+        set_cell_text(cells[1], item['code'], size=9)
         # 列2：年产生量
-        set_cell_text(cells[2], str(item.get('quantity', '')), size=9)
+        set_cell_text(cells[2], item['quantity'], size=9)
         # 列3-6：留空（后续合并填充）
 
     # 如果没有危废项目，填充空行
-    if not waste_items:
+    if not processed_items:
         for ci in range(7):
             set_cell_text(table.rows[1].cells[ci], '', size=9)
 
@@ -302,7 +348,7 @@ def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transp
     set_cell_text(table.cell(1, 5), str(transport_fee), size=9)
     set_cell_vertical_align(table.cell(1, 5), 'center')
 
-    # 备注：三废检测费用（合并后填充）
+    # 备注：三废检测费用（合并后填充）- 无三废检测时清空备注
     remark_cell = table.cell(1, 6)
     remark_cell.text = ''
     p = remark_cell.paragraphs[0]
@@ -310,6 +356,7 @@ def build_waste_table(doc, waste_items, service_fee_amount, disposal_fee, transp
     if three_wastes_amount and float(three_wastes_amount) > 0:
         run = p.add_run(f'三废检测费用为{float(three_wastes_amount):.0f}元')
         set_font(run, 8)
+    # 如果没有三废检测，备注列保持空白（不显示任何内容）
     set_cell_vertical_align(remark_cell, 'center')
 
     return table
@@ -325,7 +372,60 @@ def generate_contract(config):
     contract_info = config.get('contract_info', {})
     service_items = config.get('service_items', {})
 
-    # 获取乙方信息
+    # ========== 信息缺失检测 ==========
+    missing_fields = []
+    warnings = []
+    
+    if not party_a.get('name'):
+        missing_fields.append('甲方公司名称 (party_a.name)')
+    if not party_a.get('contact'):
+        missing_fields.append('甲方联系人 (party_a.contact)')
+        warnings.append('⚠️ 甲方联系人未填写！')
+    if not party_a.get('phone'):
+        missing_fields.append('甲方电话 (party_a.phone)')
+        warnings.append('⚠️ 甲方电话未填写！')
+    if not party_a.get('address'):
+        missing_fields.append('甲方地址 (party_a.address)')
+        warnings.append('⚠️ 甲方地址未填写！')
+    
+    hazardous_waste = service_items.get('hazardous_waste', {})
+    three_wastes = service_items.get('three_wastes_detection', {})
+    waste_items = hazardous_waste.get('waste_items', [])
+    
+    if not waste_items:
+        missing_fields.append('危废物品列表 (service_items.hazardous_waste.waste_items)')
+        warnings.append('⚠️ 危废物品列表为空！')
+    else:
+        for i, item in enumerate(waste_items):
+            if not item.get('code'):
+                missing_fields.append(f'危废物品[{i}]代码 (waste_items[{i}].code)')
+            if not item.get('names'):
+                missing_fields.append(f'危废物品[{i}]名称 (waste_items[{i}].names)')
+            if not item.get('quantity'):
+                missing_fields.append(f'危废物品[{i}]数量 (waste_items[{i}].quantity)')
+    
+    if not contract_info.get('start_date'):
+        missing_fields.append('合同开始日期 (contract_info.start_date)')
+    if not contract_info.get('end_date'):
+        missing_fields.append('合同结束日期 (contract_info.end_date)')
+    if not contract_info.get('sign_date'):
+        missing_fields.append('合同签署日期 (contract_info.sign_date)')
+    
+    if missing_fields:
+        print('='*50)
+        print('🔴 【技术服务合同生成告警】信息缺失！')
+        print('='*50)
+        print('缺失字段：')
+        for field in missing_fields:
+            print(f'  ❌ {field}')
+        if warnings:
+            print()
+            for warn in warnings:
+                print(warn)
+        print('='*50)
+        print()
+
+    # 获取乙方信息（默认竹蒙）
     keyword = party_b_cfg.get('keyword', '竹蒙')
     if keyword in PARTY_B_DATABASE:
         party_b = dict(PARTY_B_DATABASE[keyword])
@@ -335,10 +435,6 @@ def generate_contract(config):
                 party_b[k] = v
     else:
         raise ValueError(f"不支持的乙方: {keyword}，支持: {list(PARTY_B_DATABASE.keys())}")
-
-    hazardous_waste = service_items.get('hazardous_waste', {})
-    three_wastes = service_items.get('three_wastes_detection', {})
-    waste_items = hazardous_waste.get('waste_items', [])
 
     hw_amount = float(hazardous_waste.get('amount', 0)) if hazardous_waste else 0.0
     tw_amount = float(three_wastes.get('amount', 0)) if three_wastes else 0.0
@@ -405,15 +501,15 @@ def generate_contract(config):
         size=10.5)
 
     # ─── 一、服务内容 ──────────────────────────────────────────────────────────
-    add_para(doc, '一.乙方提供的服务内容：', size=10.5, bold=True)
-    add_para(doc, '1危废管理方案落实 :至甲方现场查验确认, 人工整理指导,分类包装, 企业规范危废仓库指导, 危废贮存标识, 企业环保台账,危废处置合同等核心工作.', size=10.5)
-    add_para(doc, '2 危废环保流程指导: 帮助甲方完成危废网上系统的业务开通操作的指导；甲方危废管理计划与应急预案,备案表及注册资料编制及办理的指导和协助。', size=10.5)
-    add_para(doc, '3危废转移申请: 帮助甲方整理并向相关部门提供危废处置备案所需的基本书面材料的指导，完成甲方危废处置备案的指导工作。帮助甲方完成危废转移申请.', size=10.5)
-    add_para(doc, '4环保体系维护保障支持:甲方危废管理合规性实施情况的后续指导相关法律的技术咨询服务和指导工作。', size=10.5)
+    add_para(doc, '一、乙方提供的服务内容：', size=10.5, bold=True)
+    add_para(doc, '1、危废管理方案落实：至甲方现场查验确认，人工整理指导，分类包装，企业规范危废仓库指导，危废贮存标识，企业环保台账，危废处置合同等核心工作。', size=10.5)
+    add_para(doc, '2、危废环保流程指导：帮助甲方完成危废网上系统的业务开通操作的指导；甲方危废管理计划与应急预案，备案表及注册资料编制及办理的指导和协助。', size=10.5)
+    add_para(doc, '3、危废转移申请：帮助甲方整理并向相关部门提供危废处置备案所需的基本书面材料的指导，完成甲方危废处置备案的指导工作。帮助甲方完成危废转移申请。', size=10.5)
+    add_para(doc, '4、环保体系维护保障支持：甲方危废管理合规性实施情况的后续指导相关法律的技术咨询服务和指导工作。', size=10.5)
 
     # ─── 二、甲方职责 ─────────────────────────────────────────────────────────
-    add_para(doc, '二.甲方职责', size=10.5, bold=True)
-    add_para(doc, ' 1、积极配合乙方，提供相应所需资料,并保证向乙方提供的各项文件、资料的真实性和可靠性承担法律责任。', size=10.5)
+    add_para(doc, '二、甲方职责：', size=10.5, bold=True)
+    add_para(doc, '1、积极配合乙方，提供相应所需资料，并保证向乙方提供的各项文件、资料的真实性和可靠性承担法律责任。', size=10.5)
     add_para(doc, '2、在本协议签订前将甲方产出的危废名称及数量如实告知乙方。', size=10.5)
     add_para(doc, '3、甲方负责将废弃物进行分类，确保装车后包装完整，并及时按照处置单位所开发票金额支付处置费。', size=10.5)
     add_para(doc, '4、及时向乙方支付协议项下所约定的服务费用。', size=10.5)
@@ -426,32 +522,36 @@ def generate_contract(config):
     hw_disposal_fee = hazardous_waste.get('disposal_fee', '')
     hw_transport_fee = hazardous_waste.get('transport_fee', '')
     tw_amount_raw = three_wastes.get('amount', '0') if three_wastes else '0'
+    
+    # 是否合并相同code的废物（默认True，可通过配置覆盖）
+    merge_same_code = service_items.get('merge_same_code', True)
 
     if waste_items:
-        build_waste_table(doc, waste_items, hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw)
+        build_waste_table(doc, waste_items, hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw, merge_same_code)
     else:
         # 空表
-        build_waste_table(doc, [], hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw)
+        build_waste_table(doc, [], hw_service_fee, hw_disposal_fee, hw_transport_fee, tw_amount_raw, merge_same_code)
 
     doc.add_paragraph()
 
-    # ─── 三（续）合同期限 ──────────────────────────────────────────────────────
-    add_para(doc, '三.合同期限', size=10.5, bold=True)
+    # ─── 四、合同期限 ──────────────────────────────────────────────────────────
+    add_para(doc, '四、合同期限：', size=10.5, bold=True)
     add_mixed_para(doc, [
         {'text': '本合同自双方签订盖章即日生效到  '},
         {'text': end_date, 'underline': True},
         {'text': '止。'},
     ], size=10.5)
 
-    # ─── 四、协议金额及付款 ────────────────────────────────────────────────────
-    add_para(doc, '四、协议金额及付款：', size=10.5, bold=True)
+    # ─── 五、协议金额及付款 ────────────────────────────────────────────────────
+    add_para(doc, '五、协议金额及付款：', size=10.5, bold=True)
 
-    # 构建金额文字
+    # 构建金额文字（无三废检测时不显示三废检测费用）
     amount_parts = []
     if hw_amount > 0:
         amount_parts.append(f'乙方危废服务管理费为人民币{hw_amount:.0f}元')
+    # 只有三废检测金额大于0时才显示
     if tw_amount > 0:
-        amount_parts.append(f'三废检测费用为{tw_amount:.0f}')
+        amount_parts.append(f'三废检测费用为{tw_amount:.0f}元')
 
     if amount_parts:
         amount_text = '，'.join(amount_parts)
@@ -468,14 +568,14 @@ def generate_contract(config):
         {'text': '由甲方在本协议签订后 60 日内一次性支付至乙方账户。'},
     ], size=10.5)
 
-    # ─── 五、违约责任 ─────────────────────────────────────────────────────────
-    add_para(doc, '五、违约责任：', size=10.5, bold=True)
+    # ─── 六、违约责任 ─────────────────────────────────────────────────────────
+    add_para(doc, '六、违约责任：', size=10.5, bold=True)
     add_para(doc, '甲方应当按照协议约定及时向乙方支付服务费，若甲方逾期支付服务费的，逾期超过30日的，乙方有权单方解除本协议，停止对甲方的服务工作。', size=10.5)
 
-    # ─── 六、其它约定 ─────────────────────────────────────────────────────────
-    add_para(doc, '六：其它约定：', size=10.5, bold=True)
-    add_para(doc, '1、 乙方按照甲方的通知及时取样，并联系处置单位，协调双方的处置事宜，确保甲方危废根据处置合同及时运走并合法处理。', size=10.5)
-    add_para(doc, '2在服务过程中，若出现疑问或发生异议时，甲、乙双方应积极协商解决；协商不成的，均可向乙方所在地人民法院起诉。', size=10.5)
+    # ─── 七、其它约定 ─────────────────────────────────────────────────────────
+    add_para(doc, '七、其它约定：', size=10.5, bold=True)
+    add_para(doc, '1、乙方按照甲方的通知及时取样，并联系处置单位，协调双方的处置事宜，确保甲方危废根据处置合同及时运走并合法处理。', size=10.5)
+    add_para(doc, '2、在服务过程中，若出现疑问或发生异议时，甲、乙双方应积极协商解决；协商不成的，均可向乙方所在地人民法院起诉。', size=10.5)
     add_para(doc, '本协议一式贰份，甲乙双方各执一份，经双方签字，盖章后生效。', size=10.5)
     doc.add_paragraph()
 

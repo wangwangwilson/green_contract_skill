@@ -229,9 +229,11 @@ function validateWasteItems(wasteItems) {
         if (!optimizedItem.category) optimizedItem.category = category;
         console.log(`✓ 代码 ${currentCode} → 标准名称: ${description}`);
       } else {
-        // 代码不在知识库中，保留用户输入的名称，仅发出警告
+        // 代码不在知识库中，保留用户输入的名称和category，仅发出警告
         warnings.push(`⚠️  代码 '${currentCode}' 不在星济经营范围内，请确认`);
         optimizedItem.fullDescription = optimizedItem.names?.[0] || item.name || '';
+        // 保留 config 里传入的 category（不清空）
+        if (!optimizedItem.category && item.category) optimizedItem.category = item.category;
       }
     } else {
       // 未给定代码：根据名称智能匹配
@@ -257,7 +259,7 @@ function mergeWasteByCode(wasteItems) {
       codeMap[code] = {
         code,
         names: [],
-        category: '',
+        category: item.category || '',  // 优先使用 item 中已有的 category
         packaging: '',
         quantity: '0',
         disposal: '',
@@ -282,19 +284,29 @@ function mergeWasteByCode(wasteItems) {
     if (!codeMap[code].disposal) codeMap[code].disposal = item.disposal || '';
     if (!codeMap[code].unit_price) codeMap[code].unit_price = item.unit_price || '';
 
-    // 提取废物类别
+    // 提取废物类别（优先精确代码匹配，找不到再用 all:true 的兜底）
+    let foundCategory = '';
+    // 第一轮：精确匹配
     for (const [category, data] of Object.entries(XINGJI_WASTE_CAPABILITIES)) {
-      if (data.all) {
-        codeMap[code].category = category;
-        break;
-      }
       for (const wasteItem of data.items || []) {
         if (wasteItem.code === code) {
-          codeMap[code].category = category;
+          foundCategory = category;
+          break;
+        }
+      }
+      if (foundCategory) break;
+    }
+    // 第二轮：兜底（all:true 的类别，只用于精确匹配失败时）
+    if (!foundCategory) {
+      for (const [category, data] of Object.entries(XINGJI_WASTE_CAPABILITIES)) {
+        if (data.all) {
+          foundCategory = category;
           break;
         }
       }
     }
+    // 只在当前 category 为空时才覆盖
+    if (foundCategory && !codeMap[code].category) codeMap[code].category = foundCategory;
   }
 
   return Object.values(codeMap);
